@@ -526,6 +526,134 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
+    /* Today 3-Minute Launchpad */
+    .launchpad {
+      background: linear-gradient(180deg, #FAF7F2 0%, #F5F0E8 100%);
+      border: 1px solid #D8CFC2;
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 2px 6px rgba(58, 55, 51, 0.05);
+    }
+    .launchpad-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .launchpad-head h3 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .launchpad-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .lp-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow);
+    }
+    .lp-card.lbt { border-top: 3px solid var(--sage); }
+    .lp-card.lmq { border-top: 3px solid var(--mauve); }
+    .lp-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .lp-title-opt {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border: 1px solid #E8E1D7;
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      font-size: 13px;
+    }
+    .lp-title-opt:hover { background: #EFEAE1; }
+    .lp-title-opt.selected {
+      background: var(--sage-bg);
+      border-color: var(--sage);
+      font-weight: 600;
+    }
+    .lp-card.lmq .lp-title-opt.selected {
+      background: var(--mauve-bg);
+      border-color: var(--mauve);
+    }
+    .lp-title-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .lp-radio {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 1.5px solid var(--text-muted);
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .lp-title-opt.selected .lp-radio {
+      border-color: var(--sage);
+      background: var(--sage);
+      box-shadow: inset 0 0 0 2.5px #FFFFFF;
+    }
+    .lp-card.lmq .lp-title-opt.selected .lp-radio {
+      border-color: var(--mauve);
+      background: var(--mauve);
+    }
+    .lp-snippet {
+      font-size: 12px;
+      color: var(--text-muted);
+      background: #FAF8F5;
+      border: 1px solid #ECE6DE;
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      max-height: 76px;
+      overflow: hidden;
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+    .lp-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: auto;
+    }
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sidebar-footer-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
     @media (max-width: 980px) {
       .app { flex-direction: column; }
       .sidebar {
@@ -596,6 +724,14 @@
       <button type="button" data-view="monetize"><span>变现与复盘</span><span class="count" id="cntDeals">0</span></button>
       <button type="button" data-view="trends"><span>48小时热点</span><span class="count" id="cntTrends">0</span></button>
     </nav>
+
+    <div class="sidebar-footer">
+      <button class="btn btn-sm btn-block" id="btnCopyBrief" type="button">复制今日简报</button>
+      <div class="sidebar-footer-row">
+        <button class="btn btn-sm" id="btnExportJson" type="button">导出 JSON</button>
+        <button class="btn btn-sm" id="btnImportSidebar" type="button">导入 JSON</button>
+      </div>
+    </div>
   </aside>
 
   <main class="main" id="mainView"></main>
@@ -670,7 +806,7 @@
   "use strict";
 
   const STORAGE_KEY = "xhs_dual_workbench_cloud_v1";
-  const STORAGE_VERSION = 2;
+  const STORAGE_VERSION = 3;
   const OP_START_MS = new Date("2026-12-22T00:00:00+08:00").getTime();
   const XHS_OFFICIAL_SHEETS = [
     { key: "base", name: "1. 基础数据", desc: "笔记ID、标题、发布时间、体裁、曝光、观看、封面点击率" },
@@ -748,7 +884,7 @@
     ],
     kanban: [
       { id: "kb-1", account: "李拜天", title: "空调房润喉茶公式", stage: "待制作", due: "2026-12-24" },
-      { id: "kb-2", account: "李沐晴", title: "2026一页纸年终复盘格", stage: "已排期", due: "2026-12-25" },
+      { id: "kb-2", account: "李沐晴", title: "2026一页纸年终复盘格", stage: "待发布", due: "2026-12-25" },
       { id: "kb-3", account: "李拜天", title: "数九天手脚冰凉暖身动作", stage: "选题池", due: "2026-12-26" },
       { id: "kb-4", account: "李沐晴", title: "2027新本子3个尺寸测评", stage: "选题池", due: "2026-12-27" }
     ],
@@ -763,6 +899,12 @@
         summary: "双账号启动云端自动更新流程；统一规范每篇初稿 3 条备选标题严格 <= 20 字，重点跟踪冬日刚需与年末复盘选题。"
       }
     ],
+    workbench: {
+      lbtOffset: 0,
+      lmqOffset: 0,
+      lbtTitleIdx: 0,
+      lmqTitleIdx: 0
+    },
     filters: {
       lbtQuery: "",
       lbtStatus: "all",
@@ -789,15 +931,21 @@
           lbt: Object.assign(deepClone(DEFAULT_STATE.accounts.lbt), parsedAcc.lbt || {}),
           lmq: Object.assign(deepClone(DEFAULT_STATE.accounts.lmq), parsedAcc.lmq || {})
         },
+        workbench: Object.assign(deepClone(DEFAULT_STATE.workbench), (parsed && parsed.workbench) || {}),
         filters: Object.assign(deepClone(DEFAULT_STATE.filters), (parsed && parsed.filters) || {})
       });
 
-      // Safe one-time migration: do NOT wipe notes/drafts/deals/batches/kanban/reviews.
+      // Safe seamless migration from v1/v2 -> v3: NEVER wipe notes/drafts/deals/batches/kanban/reviews.
       const prevVersion = Number(parsed && parsed.storageVersion ? parsed.storageVersion : 1);
       if (prevVersion < STORAGE_VERSION) {
-        if (Number(merged.accounts.lbt.followers) === 494 && !merged.accounts.lbt.userEditedFollowers) {
+        if (prevVersion < 2 && Number(merged.accounts.lbt.followers) === 494 && !merged.accounts.lbt.userEditedFollowers) {
           merged.accounts.lbt.followers = 493;
         }
+        if (Array.isArray(merged.kanban)) {
+          merged.kanban = merged.kanban.map(k => (k && k.stage === "已排期") ? Object.assign({}, k, { stage: "待发布" }) : k);
+        }
+        if (!Array.isArray(merged.drafts)) merged.drafts = [];
+        if (!Array.isArray(merged.batches)) merged.batches = [];
         merged.storageVersion = STORAGE_VERSION;
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
@@ -1011,6 +1159,238 @@
     }
   }
 
+  function nowCstStamp() {
+    const now = new Date();
+    const fmt = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    }).format(now).replace("T", " ");
+    return fmt + " CST";
+  }
+
+  function nowCstDate() {
+    return new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric", month: "2-digit", day: "2-digit"
+    }).format(new Date());
+  }
+
+  async function copyTextSafe(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) {
+      // Fall through to legacy copy
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function downloadJsonFile(filename, dataObj) {
+    const blob = new Blob([JSON.stringify(dataObj, null, 2) + "\n"], { type: "application/json;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function buildTopNotesSummary() {
+    const byAcc = { "李拜天": {}, "李沐晴": {} };
+    (state.batches || []).forEach(b => {
+      if (!b || !b.noteTitle) return;
+      const acc = b.account === "李沐晴" ? "李沐晴" : "李拜天";
+      const key = String(b.noteTitle).trim();
+      if (!key) return;
+      const prev = byAcc[acc][key];
+      const dateStr = String(b.date || "");
+      const imp = Number(b.impressions || 0);
+      const views = Number(b.views || 0);
+      const likes = Number(b.likes || 0);
+      const saves = Number(b.saves || 0);
+      const comments = Number(b.comments || 0);
+      const newFollowers = Number(b.newFollowers || 0);
+      if (!prev || dateStr >= prev.date) {
+        const ctr = imp > 0 ? Number(((views / imp) * 100).toFixed(2)) : 0;
+        byAcc[acc][key] = {
+          title: key,
+          date: dateStr,
+          impressions: imp,
+          views: views,
+          ctr: ctr,
+          likes: likes,
+          saves: saves,
+          likeSaveTotal: likes + saves,
+          comments: comments,
+          newFollowers: newFollowers
+        };
+      }
+    });
+
+    const resultAccounts = {};
+    ["李拜天", "李沐晴"].forEach(acc => {
+      const notes = Object.values(byAcc[acc]);
+      const topByCtr = notes.slice().sort((a, b) => (b.ctr - a.ctr) || (b.views - a.views)).slice(0, 5);
+      const topByFollowers = notes.slice().sort((a, b) => (b.newFollowers - a.newFollowers) || (b.saves - a.saves)).slice(0, 5);
+      const topByImpressions = notes.slice().sort((a, b) => (b.impressions - a.impressions) || (b.views - a.views)).slice(0, 5);
+
+      const patterns = [];
+      let lesson = "当前暂无该账号追踪批次，建议先在「笔记追踪」录入数据后再导出。";
+      if (notes.length > 0) {
+        const avgCtr = (notes.reduce((s, n) => s + n.ctr, 0) / notes.length).toFixed(2);
+        const bestCtr = topByCtr[0];
+        const bestFol = topByFollowers[0];
+        const bestImp = topByImpressions[0];
+        if (bestCtr) patterns.push("高点击代表《" + bestCtr.title + "》（CTR " + bestCtr.ctr + "%）");
+        if (bestFol && bestFol.newFollowers > 0) patterns.push("高涨粉代表《" + bestFol.title + "》（涨粉 " + bestFol.newFollowers + "）");
+        if (bestImp) patterns.push("高曝光代表《" + bestImp.title + "》（曝光 " + bestImp.impressions + "）");
+        lesson = "共追踪 " + notes.length + " 篇独立笔记，平均封面点击率 " + avgCtr + "%。优先复用高点击与高涨粉笔记的标题钩子与场景痛点。";
+      }
+
+      resultAccounts[acc] = {
+        tracked_notes_count: notes.length,
+        top_by_ctr: topByCtr,
+        top_by_followers: topByFollowers,
+        top_by_impressions: topByImpressions,
+        winning_patterns: patterns,
+        summary: lesson
+      };
+    });
+
+    return {
+      schema_version: 1,
+      generated_at: nowCstStamp(),
+      source: "xhs-workbench-liya",
+      accounts: resultAccounts
+    };
+  }
+
+  function exportTopNotesSummary() {
+    const payload = buildTopNotesSummary();
+    downloadJsonFile("top_notes_summary.json", payload);
+    showToast("已导出 top_notes_summary.json，上传到仓库根目录即可喂给 AI");
+  }
+
+  function getOrderedUnusedDrafts(accountName) {
+    return (state.drafts || [])
+      .filter(d => d && d.account === accountName && d.status !== "已使用")
+      .slice()
+      .sort((a, b) => {
+        const starDiff = (b.starred ? 1 : 0) - (a.starred ? 1 : 0);
+        if (starDiff !== 0) return starDiff;
+        return String(b.date || "").localeCompare(String(a.date || ""));
+      });
+  }
+
+  function formatDraftCopyText(draft, chosenTitle) {
+    const tags = (draft.tags || []).join(" ");
+    return chosenTitle + "\n\n" + (draft.body || "") + (tags ? "\n\n" + tags : "");
+  }
+
+  function renderLaunchpadCard(accountKey) {
+    const isLbt = accountKey === "lbt";
+    const accountName = isLbt ? "李拜天" : "李沐晴";
+    const list = getOrderedUnusedDrafts(accountName);
+    const offsetKey = isLbt ? "lbtOffset" : "lmqOffset";
+    const titleIdxKey = isLbt ? "lbtTitleIdx" : "lmqTitleIdx";
+    const draftView = isLbt ? "lbt-drafts" : "lmq-drafts";
+    const badgeCls = isLbt ? "badge-sage" : "badge-mauve";
+
+    if (!list.length) {
+      return (
+        '<div class="lp-card ' + accountKey + '">' +
+          '<div class="lp-card-head">' +
+            '<div style="display:flex; align-items:center; gap:6px;">' +
+              '<span class="badge ' + badgeCls + '">' + accountName + ' · 今日待发</span>' +
+              '<span class="badge badge-sand">暂无未使用初稿</span>' +
+            '</div>' +
+          '</div>' +
+          '<div style="font-size:13px; color:var(--text-muted); padding:10px 0;">当前没有待发的未使用初稿，可点击左侧「同步云端数据」或前往初稿库重置状态。</div>' +
+          '<div class="lp-actions">' +
+            '<button class="btn btn-sm" type="button" data-nav="' + draftView + '">去初稿库查看</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    const safeOffset = ((state.workbench[offsetKey] || 0) % list.length + list.length) % list.length;
+    const draft = list[safeOffset];
+    const titles = (draft.titles && draft.titles.length) ? draft.titles : ["（未命名标题）"];
+    const selIdx = Math.min(Math.max(0, state.workbench[titleIdxKey] || 0), titles.length - 1);
+
+    const titleRows = titles.map((t, i) => {
+      const len = titleCharLen(t);
+      const over = len > 20;
+      const lenCls = over ? "badge-len-over" : "badge-len-ok";
+      const lenTxt = over ? (len + "/20 超字数") : (len + "/20");
+      return (
+        '<div class="lp-title-opt' + (i === selIdx ? ' selected' : '') + '" data-lp-pick-title="' + accountKey + '" data-lp-title-idx="' + i + '">' +
+          '<span class="lp-title-left">' +
+            '<span class="lp-radio"></span>' +
+            '<span class="title-text">' + escapeHtml(t) + '</span>' +
+          '</span>' +
+          '<span class="badge ' + lenCls + '">' + lenTxt + '</span>' +
+        '</div>'
+      );
+    }).join("");
+
+    const snippet = String(draft.body || "").replace(/\s+/g, " ").trim().slice(0, 96);
+
+    return (
+      '<div class="lp-card ' + accountKey + '">' +
+        '<div class="lp-card-head">' +
+          '<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">' +
+            '<span class="badge ' + badgeCls + '">' + accountName + ' · 今日待发</span>' +
+            '<span class="badge badge-slate">' + escapeHtml(draft.type || "图文笔记") + '</span>' +
+            (draft.starred ? '<span class="badge badge-sand">收藏备稿</span>' : '') +
+            '<span style="font-size:11px; color:var(--text-muted);">' + escapeHtml(draft.date || "") + ' · ' + (safeOffset + 1) + '/' + list.length + '</span>' +
+          '</div>' +
+          '<button class="btn btn-sm" type="button" data-lp-cycle="' + accountKey + '"' + (list.length <= 1 ? ' disabled' : '') + '>换一篇</button>' +
+        '</div>' +
+        '<div style="display:flex; flex-direction:column; gap:6px;">' + titleRows + '</div>' +
+        '<div class="lp-snippet">' + escapeHtml(snippet) + (String(draft.body || "").length > 96 ? "..." : "") + '</div>' +
+        '<div class="lp-actions">' +
+          '<button class="btn btn-primary btn-sm" type="button" data-lp-use="' + accountKey + '" data-draft-id="' + escapeHtml(draft.id) + '">一键复制并标记已使用</button>' +
+          '<button class="btn btn-sm" type="button" data-lp-copy="' + accountKey + '" data-draft-id="' + escapeHtml(draft.id) + '">只复制文案</button>' +
+          '<button class="btn btn-sm" type="button" data-nav="' + draftView + '">去初稿库查看</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderLaunchpad() {
+    return (
+      '<section class="launchpad">' +
+        '<div class="launchpad-head">' +
+          '<div>' +
+            '<h3>今日 3 分钟开工台</h3>' +
+            '<div class="launchpad-sub">优先推荐「收藏备稿」与最新日期的未使用初稿，选标题后一键复制并自动推进至「待发布」</div>' +
+          '</div>' +
+          '<span class="badge badge-sage">双账号快速发稿</span>' +
+        '</div>' +
+        '<div class="grid-2">' +
+          renderLaunchpadCard("lbt") +
+          renderLaunchpadCard("lmq") +
+        '</div>' +
+      '</section>'
+    );
+  }
+
   function renderTitleRow(title, idx) {
     const len = titleCharLen(title);
     const over = len > 20;
@@ -1052,10 +1432,13 @@
           '<div class="topbar-sub">每日北京时间 10:00 自动更新热点与 6 篇合规初稿</div>' +
         '</div>' +
         '<div class="actions">' +
+          '<button class="btn" type="button" data-action="export-ai-summary">导出 AI 喂稿摘要</button>' +
           '<button class="btn" type="button" data-action="open-import">粘贴导入 JSON</button>' +
           '<button class="btn btn-primary" type="button" data-action="sync-now">同步云端数据</button>' +
         '</div>' +
       '</div>' +
+
+      renderLaunchpad() +
 
       (state.solarTermTip ? '<div class="note-box"><strong>节气与节点提醒：</strong>' + escapeHtml(state.solarTermTip) + '</div>' : '') +
 
@@ -1171,7 +1554,7 @@
             '<span class="badge ' + (accountKey === "lbt" ? "badge-sage" : "badge-mauve") + '">' + escapeHtml(d.account) + '</span>' +
             '<span class="badge badge-slate">' + escapeHtml(d.date) + '</span>' +
             '<span class="badge badge-sand">' + escapeHtml(d.type || "图文") + '</span>' +
-            '<span class="badge ' + (d.status === "已使用" ? "badge-clay" : "badge-sage") + '">' + escapeHtml(d.status || "未使用") + '</span>' +
+            '<span class="badge ' + (d.status === "已使用" ? "badge-clay" : "badge-sage") + '">' + escapeHtml(d.status || "未使用") + (d.status === "已使用" && d.usedAt ? " · " + escapeHtml(d.usedAt) : "") + '</span>' +
           '</div>' +
           '<div class="actions">' +
             '<button class="btn btn-sm" type="button" data-draft-star="' + escapeHtml(d.id) + '">' + (d.starred ? "取消星标" : "加星标") + '</button>' +
@@ -1255,7 +1638,10 @@
     return (
       '<div class="topbar">' +
         '<div><h2>笔记追踪（小红书官方 8 表模板）</h2><div class="topbar-sub">批次数据仅存本地浏览器，云端同步永不覆盖</div></div>' +
-        '<div class="actions"><button class="btn" type="button" id="btnExportCsv">导出 CSV 模板</button></div>' +
+        '<div class="actions">' +
+          '<button class="btn btn-primary" type="button" data-action="export-ai-summary">导出 AI 喂稿摘要</button>' +
+          '<button class="btn" type="button" id="btnExportCsv">导出 CSV 模板</button>' +
+        '</div>' +
       '</div>' +
 
       '<div class="card">' +
@@ -1294,7 +1680,7 @@
   }
 
   function renderKanban() {
-    const stages = ["选题池", "待制作", "已排期", "已发布"];
+    const stages = ["选题池", "待制作", "待发布", "已发布"];
     const cols = stages.map(st => {
       const items = state.kanban.filter(k => k.stage === st);
       const nextStage = stages[(stages.indexOf(st) + 1) % stages.length];
@@ -1473,6 +1859,72 @@
       el.addEventListener("click", () => {
         document.getElementById("importPreview").textContent = "";
         document.getElementById("importModal").classList.add("open");
+      });
+    });
+    document.querySelectorAll("[data-action='export-ai-summary']").forEach(el => {
+      el.addEventListener("click", () => exportTopNotesSummary());
+    });
+
+    // Today's 3-Minute Launchpad bindings
+    document.querySelectorAll("[data-lp-cycle]").forEach(el => {
+      el.addEventListener("click", () => {
+        const accKey = el.getAttribute("data-lp-cycle");
+        const offsetKey = accKey === "lbt" ? "lbtOffset" : "lmqOffset";
+        const titleIdxKey = accKey === "lbt" ? "lbtTitleIdx" : "lmqTitleIdx";
+        state.workbench[offsetKey] = (state.workbench[offsetKey] || 0) + 1;
+        state.workbench[titleIdxKey] = 0;
+        saveState();
+        render();
+      });
+    });
+    document.querySelectorAll("[data-lp-pick-title]").forEach(el => {
+      el.addEventListener("click", () => {
+        const accKey = el.getAttribute("data-lp-pick-title");
+        const idx = Number(el.getAttribute("data-lp-title-idx")) || 0;
+        const titleIdxKey = accKey === "lbt" ? "lbtTitleIdx" : "lmqTitleIdx";
+        state.workbench[titleIdxKey] = idx;
+        saveState();
+        render();
+      });
+    });
+    document.querySelectorAll("[data-lp-copy]").forEach(el => {
+      el.addEventListener("click", async () => {
+        const accKey = el.getAttribute("data-lp-copy");
+        const draftId = el.getAttribute("data-draft-id");
+        const d = state.drafts.find(x => x.id === draftId);
+        if (!d) return;
+        const titleIdxKey = accKey === "lbt" ? "lbtTitleIdx" : "lmqTitleIdx";
+        const titles = d.titles || [];
+        const chosen = titles[Math.min(Math.max(0, state.workbench[titleIdxKey] || 0), Math.max(0, titles.length - 1))] || "";
+        const ok = await copyTextSafe(formatDraftCopyText(d, chosen));
+        showToast(ok ? "已复制文案（未改动使用状态）" : "浏览器限制剪贴板，请手动复制");
+      });
+    });
+    document.querySelectorAll("[data-lp-use]").forEach(el => {
+      el.addEventListener("click", async () => {
+        const accKey = el.getAttribute("data-lp-use");
+        const draftId = el.getAttribute("data-draft-id");
+        const d = state.drafts.find(x => x.id === draftId);
+        if (!d) return;
+        const titleIdxKey = accKey === "lbt" ? "lbtTitleIdx" : "lmqTitleIdx";
+        const offsetKey = accKey === "lbt" ? "lbtOffset" : "lmqOffset";
+        const titles = d.titles || [];
+        const chosen = titles[Math.min(Math.max(0, state.workbench[titleIdxKey] || 0), Math.max(0, titles.length - 1))] || d.type || "今日待发笔记";
+        const ok = await copyTextSafe(formatDraftCopyText(d, chosen));
+        d.status = "已使用";
+        d.usedAt = nowCstStamp();
+        state.kanban.unshift({
+          id: "kb-" + Date.now() + "-" + accKey,
+          account: d.account,
+          title: chosen,
+          stage: "待发布",
+          due: nowCstDate()
+        });
+        state.workbench[offsetKey] = 0;
+        state.workbench[titleIdxKey] = 0;
+        saveState();
+        render();
+        showToast((ok ? "已复制并标记已使用" : "已标记已使用") + "，已推入「待发布」看板");
       });
     });
 
@@ -1726,6 +2178,33 @@
   });
 
   document.getElementById("btnSyncCloud").addEventListener("click", () => syncCloudData(true));
+
+  document.getElementById("btnCopyBrief").addEventListener("click", async () => {
+    const lbt = state.accounts.lbt;
+    const lmq = state.accounts.lmq;
+    const lbtUnused = getOrderedUnusedDrafts("李拜天");
+    const lmqUnused = getOrderedUnusedDrafts("李沐晴");
+    const lines = [
+      "小红书双账号今日简报（" + nowCstStamp() + "）",
+      "李拜天：" + lbt.followers + "/" + lbt.target + " 粉｜未使用初稿 " + lbtUnused.length + " 篇",
+      "李沐晴：" + lmq.followers + "/" + lmq.target + " 粉｜未使用初稿 " + lmqUnused.length + " 篇",
+      state.solarTermTip ? "节气提示：" + state.solarTermTip : "",
+      "今日推荐 - 李拜天：" + ((lbtUnused[0] && lbtUnused[0].titles && lbtUnused[0].titles[0]) || "暂无"),
+      "今日推荐 - 李沐晴：" + ((lmqUnused[0] && lmqUnused[0].titles && lmqUnused[0].titles[0]) || "暂无")
+    ].filter(Boolean);
+    const ok = await copyTextSafe(lines.join("\n"));
+    showToast(ok ? "已复制今日简报" : "浏览器限制剪贴板，请手动复制");
+  });
+
+  document.getElementById("btnExportJson").addEventListener("click", () => {
+    downloadJsonFile("xhs_workbench_backup_" + nowCstDate() + ".json", state);
+    showToast("已导出完整本地 JSON 备份");
+  });
+
+  document.getElementById("btnImportSidebar").addEventListener("click", () => {
+    document.getElementById("importPreview").textContent = "";
+    document.getElementById("importModal").classList.add("open");
+  });
 
   ["editTitle1", "editTitle2", "editTitle3"].forEach((id, i) => {
     document.getElementById(id).addEventListener("input", () => updateModalLenBadge(id, "lenBadge" + (i + 1)));
