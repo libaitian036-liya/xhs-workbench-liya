@@ -572,9 +572,9 @@
       <div class="mini-goal-row">
         <div class="mini-goal-head">
           <span>李拜天</span>
-          <span id="miniLbt">494/1000</span>
+          <span id="miniLbt">493/1000</span>
         </div>
-        <div class="progress-track"><div class="progress-fill" id="barLbt" style="width:49.4%"></div></div>
+        <div class="progress-track"><div class="progress-fill" id="barLbt" style="width:49.3%"></div></div>
       </div>
       <div class="mini-goal-row">
         <div class="mini-goal-head">
@@ -670,6 +670,7 @@
   "use strict";
 
   const STORAGE_KEY = "xhs_dual_workbench_cloud_v1";
+  const STORAGE_VERSION = 2;
   const OP_START_MS = new Date("2026-12-22T00:00:00+08:00").getTime();
   const XHS_OFFICIAL_SHEETS = [
     { key: "base", name: "1. 基础数据", desc: "笔记ID、标题、发布时间、体裁、曝光、观看、封面点击率" },
@@ -683,6 +684,7 @@
   ];
 
   const DEFAULT_STATE = {
+    storageVersion: STORAGE_VERSION,
     view: "overview",
     lastSyncAt: "",
     syncMode: "offline",
@@ -692,7 +694,9 @@
         name: "李拜天",
         niche: "打工人养生 / 职场女性",
         format: "图文笔记为主（养生小动作、养生茶、食养习惯）",
-        followers: 494,
+        followers: 493,
+        userEditedFollowers: false,
+        userEditedAt: "",
         target: 1000,
         cadence: "日更",
         monetization: "后期开通橱窗、接商单",
@@ -703,6 +707,8 @@
         niche: "手账内页搭配文具、纸张、相关用具好物分享",
         format: "图文实拍与网格排版拆解",
         followers: 9,
+        userEditedFollowers: false,
+        userEditedAt: "",
         target: 1000,
         cadence: "每周 3-4 篇，隔日更新一篇",
         monetization: "后期开通橱窗、接商单",
@@ -776,10 +782,30 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return deepClone(DEFAULT_STATE);
       const parsed = JSON.parse(raw);
-      return Object.assign(deepClone(DEFAULT_STATE), parsed, {
-        accounts: Object.assign(deepClone(DEFAULT_STATE.accounts), parsed.accounts || {}),
-        filters: Object.assign(deepClone(DEFAULT_STATE.filters), parsed.filters || {})
+      const base = deepClone(DEFAULT_STATE);
+      const parsedAcc = (parsed && parsed.accounts) || {};
+      const merged = Object.assign(base, parsed, {
+        accounts: {
+          lbt: Object.assign(deepClone(DEFAULT_STATE.accounts.lbt), parsedAcc.lbt || {}),
+          lmq: Object.assign(deepClone(DEFAULT_STATE.accounts.lmq), parsedAcc.lmq || {})
+        },
+        filters: Object.assign(deepClone(DEFAULT_STATE.filters), (parsed && parsed.filters) || {})
       });
+
+      // Safe one-time migration: do NOT wipe notes/drafts/deals/batches/kanban/reviews.
+      const prevVersion = Number(parsed && parsed.storageVersion ? parsed.storageVersion : 1);
+      if (prevVersion < STORAGE_VERSION) {
+        if (Number(merged.accounts.lbt.followers) === 494 && !merged.accounts.lbt.userEditedFollowers) {
+          merged.accounts.lbt.followers = 493;
+        }
+        merged.storageVersion = STORAGE_VERSION;
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch (storageErr) {
+          // Ignore write failure during boot migration; saveState() will alert on edit.
+        }
+      }
+      return merged;
     } catch (e) {
       return deepClone(DEFAULT_STATE);
     }
@@ -790,9 +816,59 @@
   function saveState() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
     } catch (e) {
       showToast("本地存储空间不足，请清理旧批次后再试");
+      return false;
     }
+  }
+
+  function formatEditTime(isoStr) {
+    if (!isoStr) return "";
+    try {
+      return new Intl.DateTimeFormat("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false
+      }).format(new Date(isoStr));
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function persistFollowerCount(accountKey, rawValue, opts) {
+    const options = opts || {};
+    const acc = state.accounts[accountKey];
+    if (!acc) return false;
+    const text = String(rawValue == null ? "" : rawValue).trim();
+    if (text === "") {
+      if (!options.silentEmpty) showToast("请输入有效的粉丝数（非负整数）");
+      return false;
+    }
+    const parsedNum = Number(text);
+    if (!Number.isFinite(parsedNum) || parsedNum < 0) {
+      showToast("请输入有效的粉丝数（非负整数）");
+      return false;
+    }
+    const nextFollowers = Math.max(0, Math.floor(parsedNum));
+    const changed = Number(acc.followers) !== nextFollowers || !acc.userEditedFollowers;
+    if (!changed && options.skipIfUnchanged) {
+      return false;
+    }
+    acc.followers = nextFollowers;
+    acc.userEditedFollowers = true;
+    acc.userEditedAt = new Date().toISOString();
+    state.storageVersion = STORAGE_VERSION;
+    const ok = saveState();
+    if (!ok) return false;
+    if (options.rerender !== false) {
+      render();
+    } else {
+      updateSidebarStats();
+    }
+    if (!options.silentToast) {
+      showToast("已保存：" + acc.name + " " + nextFollowers + " 粉");
+    }
+    return true;
   }
 
   function escapeHtml(str) {
@@ -864,13 +940,16 @@
     document.getElementById("cntTrends").textContent = String(state.trends.length);
   }
 
-  // Non-destructive merge: only append NEW records by id, never overwrite user edits
+  // Non-destructive merge: only append NEW records by id, never overwrite user edits.
+  // localStorage is the absolute source of truth for state.accounts (followers/target/cadence).
+  // Any `accounts` field present in remote data.json is strictly ignored here.
   function mergeRemoteData(payload) {
     let addedTrends = 0;
     let addedBreakdowns = 0;
     let addedDrafts = 0;
 
     if (payload && typeof payload === "object") {
+      // Explicitly skip payload.accounts so cloud sync can never overwrite local follower edits.
       if (payload.solar_term_tip && !state.solarTermTipCustom) {
         state.solarTermTip = payload.solar_term_tip;
       }
@@ -995,9 +1074,24 @@
         '</div>' +
         '<div class="card">' +
           '<h3>快速更新粉丝数（本地持久保存）</h3>' +
-          '<div class="field"><label>李拜天当前粉丝数</label><input type="number" id="quickLbtFol" value="' + lbt.followers + '" min="0"></div>' +
-          '<div class="field"><label>李沐晴当前粉丝数</label><input type="number" id="quickLmqFol" value="' + lmq.followers + '" min="0"></div>' +
-          '<button class="btn btn-primary btn-sm" type="button" id="btnSaveFollowers">保存粉丝数（同步不被覆盖）</button>' +
+          '<div class="field">' +
+            '<label>李拜天当前粉丝数（目标 ' + lbt.target + '，达成 ' + ((lbt.followers / Math.max(1, lbt.target)) * 100).toFixed(1) + '%）' + (lbt.userEditedAt ? ' · 本地保存 ' + escapeHtml(formatEditTime(lbt.userEditedAt)) : '') + '</label>' +
+            '<div style="display:flex; gap:8px; align-items:center;">' +
+              '<input type="number" id="quickLbtFol" data-follower-input="lbt" value="' + lbt.followers + '" min="0" step="1" inputmode="numeric">' +
+              '<button class="btn btn-primary btn-sm" type="button" data-follower-save="lbt" style="white-space:nowrap;">保存</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>李沐晴当前粉丝数（目标 ' + lmq.target + '，达成 ' + ((lmq.followers / Math.max(1, lmq.target)) * 100).toFixed(1) + '%）' + (lmq.userEditedAt ? ' · 本地保存 ' + escapeHtml(formatEditTime(lmq.userEditedAt)) : '') + '</label>' +
+            '<div style="display:flex; gap:8px; align-items:center;">' +
+              '<input type="number" id="quickLmqFol" data-follower-input="lmq" value="' + lmq.followers + '" min="0" step="1" inputmode="numeric">' +
+              '<button class="btn btn-primary btn-sm" type="button" data-follower-save="lmq" style="white-space:nowrap;">保存</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">' +
+            '<button class="btn btn-sm" type="button" id="btnSaveFollowers">保存全部粉丝数（同步不被覆盖）</button>' +
+            '<span style="font-size:11px; color:var(--text-muted);">支持回车 / 失焦自动保存</span>' +
+          '</div>' +
         '</div>' +
       '</div>'
     );
@@ -1035,7 +1129,15 @@
         '<div class="actions"><button class="btn btn-primary" type="button" data-nav="' + (key === "lbt" ? "lbt-drafts" : "lmq-drafts") + '">前往初稿库</button></div>' +
       '</div>' +
       '<div class="grid-3" style="margin-bottom:14px;">' +
-        '<div class="kpi-card"><div class="kpi-label">当前粉丝 / 目标</div><div class="kpi-val">' + acc.followers + ' / ' + acc.target + '</div><div class="kpi-sub">达成率 ' + ((acc.followers / acc.target) * 100).toFixed(1) + '%</div></div>' +
+        '<div class="kpi-card">' +
+          '<div class="kpi-label">当前粉丝 / 目标</div>' +
+          '<div class="kpi-val">' + acc.followers + ' / ' + acc.target + '</div>' +
+          '<div class="kpi-sub">达成率 ' + ((acc.followers / Math.max(1, acc.target)) * 100).toFixed(1) + '%</div>' +
+          '<div style="display:flex; gap:6px; align-items:center; margin-top:8px;">' +
+            '<input type="number" data-follower-input="' + key + '" value="' + acc.followers + '" min="0" step="1" inputmode="numeric" aria-label="修改' + escapeHtml(acc.name) + '粉丝数" style="width:96px; padding:4px 8px; border:1px solid var(--border); border-radius:6px; background:var(--surface-soft); color:var(--text); font-size:13px;">' +
+            '<button class="btn btn-primary btn-sm" type="button" data-follower-save="' + key + '" style="padding:4px 10px; white-space:nowrap;">保存</button>' +
+          '</div>' +
+        '</div>' +
         '<div class="kpi-card"><div class="kpi-label">更新节奏</div><div class="kpi-val" style="font-size:18px;">' + escapeHtml(acc.cadence) + '</div><div class="kpi-sub">' + escapeHtml(acc.format) + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">变现路线</div><div class="kpi-val" style="font-size:18px;">橱窗 + 商单</div><div class="kpi-sub">' + escapeHtml(acc.monetization) + '</div></div>' +
       '</div>' +
@@ -1374,14 +1476,53 @@
       });
     });
 
+    document.querySelectorAll("[data-follower-input]").forEach(inputEl => {
+      const accKey = inputEl.getAttribute("data-follower-input");
+      const commitFromInput = (opts) => persistFollowerCount(accKey, inputEl.value, opts);
+
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitFromInput({ skipIfUnchanged: false, rerender: true });
+        }
+      });
+
+      inputEl.addEventListener("blur", () => {
+        // Avoid double-toast if the user clicked the adjacent explicit 保存 button.
+        setTimeout(() => {
+          const active = document.activeElement;
+          if (active && active.getAttribute && active.getAttribute("data-follower-save") === accKey) {
+            return;
+          }
+          commitFromInput({ skipIfUnchanged: true, rerender: true, silentEmpty: true });
+        }, 0);
+      });
+    });
+
+    document.querySelectorAll("[data-follower-save]").forEach(btnEl => {
+      btnEl.addEventListener("click", () => {
+        const accKey = btnEl.getAttribute("data-follower-save");
+        const inputEl = btnEl.parentElement
+          ? btnEl.parentElement.querySelector("[data-follower-input='" + accKey + "']")
+          : null;
+        if (!inputEl) return;
+        persistFollowerCount(accKey, inputEl.value, { skipIfUnchanged: false, rerender: true });
+      });
+    });
+
     const btnSaveFollowers = document.getElementById("btnSaveFollowers");
     if (btnSaveFollowers) {
       btnSaveFollowers.addEventListener("click", () => {
-        state.accounts.lbt.followers = Math.max(0, Number(document.getElementById("quickLbtFol").value) || 0);
-        state.accounts.lmq.followers = Math.max(0, Number(document.getElementById("quickLmqFol").value) || 0);
-        saveState();
-        render();
-        showToast("已保存粉丝数，云端同步不会覆盖");
+        const lbtInput = document.getElementById("quickLbtFol");
+        const lmqInput = document.getElementById("quickLmqFol");
+        const okLbt = lbtInput ? persistFollowerCount("lbt", lbtInput.value, { rerender: false, silentToast: true }) : false;
+        const okLmq = lmqInput ? persistFollowerCount("lmq", lmqInput.value, { rerender: false, silentToast: true }) : false;
+        if (okLbt || okLmq) {
+          render();
+          const lbt = state.accounts.lbt;
+          const lmq = state.accounts.lmq;
+          showToast("已保存：" + lbt.name + " " + lbt.followers + " 粉 / " + lmq.name + " " + lmq.followers + " 粉");
+        }
       });
     }
 
