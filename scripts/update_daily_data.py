@@ -2,7 +2,7 @@
 """Daily updater for Xiaohongshu Dual-Account Operations Workbench.
 
 Fetches fresh public Chinese news/hot topics from reliable RSS/JSON feeds
-(with graceful fallbacks), calls Gemini API (gemini-2.5-flash) to generate
+(with graceful fallbacks), calls Gemini API (gemini-3.5-flash-lite) to generate
 daily trends, 7-item viral breakdowns, and 6 complete drafts (3 for 李拜天,
 3 for 李沐晴), enforces <= 20-character titles strictly in Python, and
 safely merges new records into data.json without deleting archived history.
@@ -26,7 +26,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_PATH = ROOT_DIR / "data.json"
 CST = dt.timezone(dt.timedelta(hours=8))
 
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_ENDPOINT = (
     f"https://generativelanguage.googleapis.com/v1beta/models/"
     f"{GEMINI_MODEL}:generateContent"
