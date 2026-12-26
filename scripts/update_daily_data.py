@@ -1,29 +1,42 @@
 #!/usr/bin/env python3
-"""Daily updater for Xiaohongshu Dual-Account Operations Workbench.
+"""Daily updater (v6) for Xiaohongshu Dual-Account Operations Workbench.
 
 Upgrades included:
-1. Resilient Gemini fallback model chain:
-   ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
-   with per-model retry (up to 3 attempts, 5s / 15s / 30s backoff) on
-   transient errors (429, 500, 502, 503, 504, timeout) and clean fallback
-   to the next model on persistent 503/404 or exhausted retries.
-2. Data-driven AI feedback loop:
-   Automatically reads optional repo-root top_notes_summary.json (if present)
-   and injects real winning titles, CTR, follower growth, and impression
-   insights into the Gemini prompt for 李拜天 and 李沐晴.
-3. Strict <= 20-character title validation (all characters counted),
-   graceful RSS fetching, and non-destructive merge into data.json.
+1. Double-layer automatic 3-day topic deduplication:
+   - Collects trends and draft titles from the past 3 days in data.json.
+   - Pre-filters RSS candidates using character bigram Jaccard, SequenceMatcher,
+     and shared core Chinese phrase overlap so near-duplicates are dropped early.
+   - Injects explicit past-3-day `exclude_titles` into the Gemini prompt.
+   - Post-filters Gemini's returned trends against past-3-day entries and
+     intra-day duplicates before saving to data.json.
+2. Expanded & diversified public RSS sources (with per-source cap = 2):
+   - Existing outlets: 36氪, 少数派, 人民网社会, 中新网生活.
+   - Additional outlets: 爱范儿, 知乎每日精选, 虎嗅, 界面新闻.
+   - Google News China RSS searches (when:2d, zh-CN) targeting:
+     (a) 小红书 OR 抖音 热门 养生 OR 跨年
+     (b) 职场女性 养生 茶饮 肩颈
+     (c) 手账 OR 文具 OR 日程本 新品
+3. All v5 safeguards preserved:
+   - Mandatory non-empty P1-P4 `pages` on every draft (with fallback builder).
+   - Strict <= 20-character validation/trimming on all 3 candidate titles.
+   - 7-element body copy structure.
+   - Resilient Gemini fallback chain:
+     ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"].
+   - Optional AI feedback loop from repo-root top_notes_summary.json.
+   - Clean UTF-8, zero BOM, zero emoji/non-BMP characters.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import html
 import json
 import os
 import re
 import sys
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -44,18 +57,50 @@ RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 RETRY_BACKOFFS = (5, 15, 30)
 MAX_ATTEMPTS_PER_MODEL = 3
 
-# Public, non-login RSS / JSON feeds for general Chinese news & lifestyle context.
-PUBLIC_FEEDS = [
-    ("36氪", "https://36kr.com/feed"),
-    ("少数派", "https://sspai.com/feed"),
-    ("人民网社会", "http://www.people.com.cn/rss/society.xml"),
+DEDUP_LOOKBACK_DAYS = 3
+DEDUP_SIM_THRESHOLD = 0.45
+DEDUP_BIGRAM_THRESHOLD = 0.30
+MAX_ITEMS_PER_SOURCE = 2
+MAX_PUBLIC_TOPICS = 24
+FEED_TIMEOUT_SEC = 10
+
+
+def _gnews_rss(query: str) -> str:
+    encoded = urllib.parse.quote(f"{query} when:2d")
+    return (
+        f"https://news.google.com/rss/search?q={encoded}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    )
+
+
+# Diverse, public, non-login RSS feeds (gracefully skipped on timeout/error).
+PUBLIC_FEEDS: list[tuple[str, str]] = [
     ("中新网生活", "https://www.chinanews.com.cn/rss/life.xml"),
+    ("少数派", "https://sspai.com/feed"),
+    ("36氪", "https://36kr.com/feed"),
+    ("人民网社会", "http://www.people.com.cn/rss/society.xml"),
+    ("爱范儿", "https://www.ifanr.com/feed"),
+    ("虎嗅", "https://www.huxiu.com/rss/0.xml"),
+    ("知乎每日精选", "https://www.zhihu.com/rss"),
+    ("界面新闻", "https://a.jiemian.com/index.php?m=article&a=rss"),
+    ("GoogleNews·热门养生跨年", _gnews_rss("小红书 OR 抖音 热门 养生 OR 跨年")),
+    ("GoogleNews·职场茶饮肩颈", _gnews_rss("职场女性 养生 茶饮 肩颈")),
+    ("GoogleNews·手账文具新品", _gnews_rss("手账 OR 文具 OR 日程本 新品")),
 ]
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
+
+# Common filler/stop fragments excluded from core Chinese keyword overlap checks.
+STOP_WORDS = {
+    "引发", "关注", "话题", "热议", "问题", "凸显", "持续", "升温", "进入",
+    "高峰", "分享", "指南", "攻略", "推荐", "盘点", "清单", "解析", "观察",
+    "动态", "资讯", "健康", "生活", "日常", "怎么", "如何", "什么", "为什么",
+    "一个", "三个", "方法", "技巧", "习惯", "反思", "趋势", "走红", "最新",
+    "今日", "今天", "冬天", "冬季", "年底", "职场", "打工人", "年轻", "人群",
+}
 
 
 def now_cst() -> dt.datetime:
@@ -90,15 +135,205 @@ def strip_html(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def fetch_public_topics(max_items: int = 24) -> list[dict[str, str]]:
-    """Fetch headlines from public RSS feeds with graceful fallback."""
+def normalize_for_similarity(text: str) -> str:
+    """Lowercase and strip punctuation/spaces for robust Chinese similarity checks."""
+    cleaned = str(text or "").lower()
+    cleaned = re.sub(r"[\s\W_]+", "", cleaned, flags=re.UNICODE)
+    return cleaned
+
+
+def char_bigrams(norm_text: str) -> set[str]:
+    if len(norm_text) < 2:
+        return {norm_text} if norm_text else set()
+    return {norm_text[i : i + 2] for i in range(len(norm_text) - 1)}
+
+
+def extract_core_phrases(text: str) -> set[str]:
+    """Extract meaningful 2-to-4 char Chinese segments excluding generic stop words."""
+    chunks = re.findall(r"[\u4e00-\u9fff]{2,}", str(text or ""))
+    phrases: set[str] = set()
+    for chunk in chunks:
+        if 2 <= len(chunk) <= 4 and chunk not in STOP_WORDS:
+            phrases.add(chunk)
+        for size in (4, 3, 2):
+            if len(chunk) < size:
+                continue
+            for i in range(len(chunk) - size + 1):
+                seg = chunk[i : i + size]
+                if seg in STOP_WORDS:
+                    continue
+                if size == 2 and any(sw in seg for sw in ("与", "和", "及", "的", "了", "在", "被", "对")):
+                    continue
+                if size == 4 or (size == 3 and seg not in STOP_WORDS):
+                    phrases.add(seg)
+    return phrases
+
+
+def compute_similarity(text_a: str, text_b: str) -> tuple[float, float, set[str]]:
+    """Return (sequence_ratio, bigram_jaccard, shared_core_phrases)."""
+    na = normalize_for_similarity(text_a)
+    nb = normalize_for_similarity(text_b)
+    if not na or not nb:
+        return 0.0, 0.0, set()
+    seq_ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    ba = char_bigrams(na)
+    bb = char_bigrams(nb)
+    union = ba | bb
+    jaccard = (len(ba & bb) / len(union)) if union else 0.0
+    shared = extract_core_phrases(text_a) & extract_core_phrases(text_b)
+    return seq_ratio, jaccard, shared
+
+
+def is_duplicate_topic(
+    candidate_title: str,
+    recent_titles: list[str],
+    candidate_summary: str = "",
+    seq_threshold: float = DEDUP_SIM_THRESHOLD,
+    bigram_threshold: float = DEDUP_BIGRAM_THRESHOLD,
+) -> tuple[bool, str]:
+    """Check if a candidate topic duplicates any entry from the past 3 days."""
+    cand_norm = normalize_for_similarity(candidate_title)
+    if not cand_norm:
+        return False, ""
+    cand_combined = f"{candidate_title} {candidate_summary}".strip()
+
+    for prev in recent_titles:
+        prev_norm = normalize_for_similarity(prev)
+        if not prev_norm:
+            continue
+        if cand_norm == prev_norm:
+            return True, f"exact match with '{prev}'"
+        if len(cand_norm) >= 6 and (cand_norm in prev_norm or prev_norm in cand_norm):
+            return True, f"substring overlap with '{prev}'"
+
+        seq_ratio, jaccard, shared_phrases = compute_similarity(candidate_title, prev)
+        if seq_ratio >= seq_threshold:
+            return True, f"seq_ratio={seq_ratio:.2f} vs '{prev}'"
+        if jaccard >= bigram_threshold:
+            return True, f"bigram_jaccard={jaccard:.2f} vs '{prev}'"
+
+        # Strong core 4-char phrase match (e.g. 浑身酸痛, 日照不足) or >=2 distinct core phrases
+        strong_4 = {p for p in shared_phrases if len(p) >= 4}
+        if len(strong_4) >= 1 and (seq_ratio >= 0.30 or jaccard >= 0.16 or len(shared_phrases) >= 2):
+            return True, f"core_phrases={sorted(strong_4)[:3]} vs '{prev}'"
+        if len(shared_phrases) >= 2 and jaccard >= 0.20:
+            return True, f"shared_phrases={sorted(shared_phrases)[:3]} vs '{prev}'"
+
+        if candidate_summary:
+            s_seq, s_jac, _ = compute_similarity(cand_combined, prev)
+            if s_seq >= seq_threshold + 0.05 or s_jac >= bigram_threshold + 0.05:
+                return True, f"summary_overlap({s_seq:.2f}/{s_jac:.2f}) vs '{prev}'"
+
+    return False, ""
+
+
+def _parse_iso_date(date_str: str) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(str(date_str or "")[:10])
+    except ValueError:
+        return None
+
+
+def collect_recent_titles(
+    existing: dict[str, Any],
+    ref_date_str: str,
+    days: int = DEDUP_LOOKBACK_DAYS,
+) -> list[str]:
+    """Collect trend titles and draft titles from the past `days` days in data.json."""
+    ref_date = _parse_iso_date(ref_date_str) or now_cst().date()
+    cutoff = ref_date - dt.timedelta(days=days)
+    recent: list[str] = []
+    seen: set[str] = set()
+
+    for trend in existing.get("trends") or []:
+        if not isinstance(trend, dict):
+            continue
+        t_date = _parse_iso_date(trend.get("date", ""))
+        if t_date and t_date < cutoff:
+            continue
+        title = str(trend.get("title") or "").strip()
+        if title and title not in seen:
+            seen.add(title)
+            recent.append(title)
+
+    # Also include recent draft primary titles so drafts aren't recycled back as trends.
+    for draft in existing.get("drafts") or []:
+        if not isinstance(draft, dict):
+            continue
+        d_date = _parse_iso_date(draft.get("date", ""))
+        if d_date and d_date < cutoff:
+            continue
+        titles = draft.get("titles") or []
+        if titles:
+            first = str(titles[0] or "").strip()
+            if first and first not in seen:
+                seen.add(first)
+                recent.append(first)
+
+    return recent
+
+
+def filter_duplicate_topics(
+    candidates: list[dict[str, str]],
+    recent_titles: list[str],
+    max_items: int = MAX_PUBLIC_TOPICS,
+) -> list[dict[str, str]]:
+    """Drop candidate RSS topics matching past-3-day entries or earlier candidates."""
+    kept: list[dict[str, str]] = []
+    active_seen = list(recent_titles)
+    for item in candidates:
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        if not title:
+            continue
+        dup, reason = is_duplicate_topic(title, active_seen, candidate_summary=summary)
+        if dup:
+            print(f"[dedup-rss] Dropped '{title}' ({reason})")
+            continue
+        kept.append(item)
+        active_seen.append(title)
+        if len(kept) >= max_items:
+            break
+    return kept
+
+
+def filter_duplicate_trends(
+    trends: list[dict[str, Any]],
+    recent_titles: list[str],
+) -> list[dict[str, Any]]:
+    """Post-filter Gemini-generated trends against past-3-day titles and intra-day dups."""
+    kept: list[dict[str, Any]] = []
+    active_seen = list(recent_titles)
+    for item in trends:
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        dup, reason = is_duplicate_topic(title, active_seen, candidate_summary=summary)
+        if dup:
+            print(f"[dedup-trend] Dropped '{title}' ({reason})")
+            continue
+        kept.append(item)
+        active_seen.append(title)
+    return kept
+
+
+def fetch_public_topics(
+    max_items: int = MAX_PUBLIC_TOPICS,
+    max_per_source: int = MAX_ITEMS_PER_SOURCE,
+    feeds: list[tuple[str, str]] | None = None,
+    recent_titles: list[str] | None = None,
+) -> list[dict[str, str]]:
+    """Fetch diverse headlines from public RSS feeds with strict per-source cap."""
     topics: list[dict[str, str]] = []
+    source_counts: dict[str, int] = {}
     seen_titles: set[str] = set()
     headers = {"User-Agent": USER_AGENT}
+    feed_list = feeds if feeds is not None else PUBLIC_FEEDS
 
-    for source_name, url in PUBLIC_FEEDS:
+    for source_name, url in feed_list:
+        if source_counts.get(source_name, 0) >= max_per_source:
+            continue
         try:
-            resp = requests.get(url, headers=headers, timeout=12)
+            resp = requests.get(url, headers=headers, timeout=FEED_TIMEOUT_SEC)
             resp.raise_for_status()
             raw = resp.content
             if not raw or not raw.strip():
@@ -106,13 +341,13 @@ def fetch_public_topics(max_items: int = 24) -> list[dict[str, str]]:
                 continue
             root = ET.fromstring(raw)
 
-            # Support both RSS (<item>) and Atom (<entry>)
             items = root.findall(".//item")
             if not items:
                 items = root.findall(".//{http://www.w3.org/2005/Atom}entry")
 
-            count_for_source = 0
             for item in items:
+                if source_counts.get(source_name, 0) >= max_per_source:
+                    break
                 title_el = item.find("title")
                 if title_el is None:
                     title_el = item.find("{http://www.w3.org/2005/Atom}title")
@@ -121,9 +356,17 @@ def fetch_public_topics(max_items: int = 24) -> list[dict[str, str]]:
                     desc_el = item.find("{http://www.w3.org/2005/Atom}summary")
 
                 title = strip_html(title_el.text if title_el is not None else "")
+                # Clean trailing " - SourceName" from Google News titles
+                if source_name.startswith("GoogleNews") and " - " in title:
+                    title = title.rsplit(" - ", 1)[0].strip()
                 summary = strip_html(desc_el.text if desc_el is not None else "")[:120]
                 if not title or title in seen_titles:
                     continue
+                if recent_titles:
+                    dup, reason = is_duplicate_topic(title, recent_titles, candidate_summary=summary)
+                    if dup:
+                        print(f"[dedup-rss] Skipped ({source_name}) '{title}' ({reason})")
+                        continue
                 seen_titles.add(title)
                 topics.append(
                     {
@@ -132,13 +375,11 @@ def fetch_public_topics(max_items: int = 24) -> list[dict[str, str]]:
                         "summary": summary,
                     }
                 )
-                count_for_source += 1
-                if count_for_source >= 6:
-                    break
+                source_counts[source_name] = source_counts.get(source_name, 0) + 1
         except Exception as exc:
             print(f"[warn] Feed skipped ({source_name}): {exc}", file=sys.stderr)
 
-    return topics[:max_items]
+    return filter_duplicate_topics(topics, recent_titles or [], max_items=max_items)
 
 
 def enforce_title_limit(title: str, max_len: int = 20) -> str:
@@ -147,7 +388,6 @@ def enforce_title_limit(title: str, max_len: int = 20) -> str:
     if len(cleaned) <= max_len:
         return cleaned
 
-    # Try trimming cleanly at the last punctuation mark within the limit
     puncts = ["，", "！", "？", "。", "：", "；", "、", ",", "!", "?", " "]
     candidate = cleaned[:max_len]
     best_cut = -1
@@ -256,6 +496,7 @@ def build_prompt(
     date_str: str,
     topics: list[dict[str, str]],
     top_notes_summary: dict[str, Any] | None = None,
+    exclude_titles: list[str] | None = None,
 ) -> str:
     if topics:
         topic_lines = "\n".join(
@@ -264,10 +505,20 @@ def build_prompt(
     else:
         topic_lines = (
             "- 当前公开新闻源暂不可达，请结合当前日期（"
-            f"{date_str}）的季节节气、天气体感、职场节奏、文具手账消费节点进行选题创作。"
+            f"{date_str}）的季节节气、天气体感、职场节奏、文具手账消费节点进行全新原创选题创作。"
         )
 
     feedback_block = format_feedback_block(top_notes_summary)
+
+    exclude_block = ""
+    if exclude_titles:
+        limited = [str(t).strip() for t in exclude_titles if str(t).strip()][:30]
+        if limited:
+            exclude_lines = "\n".join(f"- {t}" for t in limited)
+            exclude_block = (
+                "\n\n近 3 天已使用过的热点与选题（严禁重复、改写、换壳或撞题，必须切入全新维度）：\n"
+                + exclude_lines
+            )
 
     return f"""你是一位资深小红书双账号自媒体运营总监。今天是北京时间 {date_str}。
 
@@ -275,15 +526,16 @@ def build_prompt(
 1. **李拜天**（打工人养生 / 职场女性，图文笔记为主：养生小动作、养生茶、工位调理；目标日更冲 1000 粉，后期橱窗与商单变现）。
 2. **李沐晴**（手账内页搭配文具、纸张、相关用具好物分享；目标隔日更新冲 1000 粉，后期橱窗与商单变现）。
 
-公开资讯线索：
-{topic_lines}{feedback_block}
+公开资讯线索（已按来源限流去重）：
+{topic_lines}{exclude_block}{feedback_block}
 
 硬性规则（必须严格遵守）：
-1. **所有输出严禁使用任何 emoji 表情符号**（保持纯中文、标点、数字和常规字母）。
-2. **每篇初稿的 3 条备选爆款标题 `titles` 必须严格 <= 20 个字符**（包含标点符号、数字、英文字母、空格在内）。生成前请逐字计数，宁可 12-18 字，绝不要超过 20 字！
-3. 每篇初稿正文 `body` 必须包含完整 7 项结构标签：【开头钩子】、【核心痛点】、【干货价值】、【反差转折】、【金句】、【互动转化】、【变现承接】，语言自然克制、像真实博主分享，不做医疗功效承诺。
-4. **每篇初稿必须包含非空 `pages` 数组（逐页图文排版文案，恰好 4 页：`P1 封面`、`P2`、`P3`、`P4`）**，每页写清画面主体、大字标题、排版结构与要点文案，绝不允许留空或省略 `pages`。
-5. 只返回合法 JSON，不要包含 Markdown 代码块围栏，严格符合以下结构：
+1. **严禁与近 3 天已用选题重复或改写撞题**（如已写过老人/浑身酸痛/日照不足/相同茶方，今天必须彻底换角度、换场景、换单品）。
+2. **所有输出严禁使用任何 emoji 表情符号**（保持纯中文、标点、数字和常规字母）。
+3. **每篇初稿的 3 条备选爆款标题 `titles` 必须严格 <= 20 个字符**（包含标点符号、数字、英文字母、空格在内）。生成前请逐字计数，宁可 12-18 字，绝不要超过 20 字！
+4. 每篇初稿正文 `body` 必须包含完整 7 项结构标签：【开头钩子】、【核心痛点】、【干货价值】、【反差转折】、【金句】、【互动转化】、【变现承接】，语言自然克制、像真实博主分享，不做医疗功效承诺。
+5. **每篇初稿必须包含非空 `pages` 数组（逐页图文排版文案，恰好 4 页：`P1 封面`、`P2`、`P3`、`P4`）**，每页写清画面主体、大字标题、排版结构与要点文案，绝不允许留空或省略 `pages`。
+6. 只返回合法 JSON，不要包含 Markdown 代码块围栏，严格符合以下结构：
 
 {{
   "solar_term_tip": "一句话说明当天节气/季节节点与双账号借势提示",
@@ -357,7 +609,7 @@ def build_prompt(
 }}
 
 数量要求：
-- `trends`: 3 到 5 条（覆盖两个账号）。
+- `trends`: 4 到 5 条（覆盖两个账号，彼此话题完全不同，且不与近 3 天重复）。
 - `breakdowns`: 恰好 2 条（李拜天 1 条 + 李沐晴 1 条）。
 - `drafts`: 恰好 6 条（李拜天 3 条 + 李沐晴 3 条，`id` 分别为 `lbt-1..3` 和 `lmq-1..3`）。
 """
@@ -385,7 +637,7 @@ def call_gemini(
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.7,
+            "temperature": 0.75,
             "responseMimeType": "application/json",
         },
     }
@@ -495,7 +747,11 @@ def ensure_draft_pages(raw_pages: Any, title: str, draft_type: str, body: str) -
     return pages
 
 
-def normalize_generated(generated: dict[str, Any], date_str: str) -> dict[str, Any]:
+def normalize_generated(
+    generated: dict[str, Any],
+    date_str: str,
+    recent_titles: list[str] | None = None,
+) -> dict[str, Any]:
     cleaned = sanitize_no_non_bmp(generated)
     compact_date = date_str.replace("-", "")
 
@@ -515,6 +771,9 @@ def normalize_generated(generated: dict[str, Any], date_str: str) -> dict[str, A
                 "source_name": str(item.get("source_name", "公开资讯整理")).strip(),
             }
         )
+
+    if recent_titles is not None:
+        trends = filter_duplicate_trends(trends, recent_titles)
 
     breakdowns: list[dict[str, Any]] = []
     for idx, item in enumerate(cleaned.get("breakdowns") or [], start=1):
@@ -651,17 +910,29 @@ def main() -> int:
         except Exception as exc:
             print(f"[warn] Could not read existing data.json: {exc}", file=sys.stderr)
 
-    print(f"[info] Fetching public topics for {date_str}...")
-    topics = fetch_public_topics()
-    print(f"[info] Collected {len(topics)} public topic(s).")
+    recent_titles = collect_recent_titles(existing, date_str, days=DEDUP_LOOKBACK_DAYS)
+    print(f"[info] Loaded {len(recent_titles)} recent title(s) from past {DEDUP_LOOKBACK_DAYS} days for dedup.")
+
+    print(f"[info] Fetching diversified public topics for {date_str} (max {MAX_ITEMS_PER_SOURCE}/source)...")
+    topics = fetch_public_topics(
+        max_items=MAX_PUBLIC_TOPICS,
+        max_per_source=MAX_ITEMS_PER_SOURCE,
+        recent_titles=recent_titles,
+    )
+    print(f"[info] Collected {len(topics)} unique public topic(s) after dedup.")
 
     top_notes_summary = load_top_notes_summary(TOP_NOTES_PATH)
 
     model_chain = get_model_chain()
     print(f"[info] Gemini fallback model chain: {model_chain}")
-    prompt = build_prompt(date_str, topics, top_notes_summary=top_notes_summary)
+    prompt = build_prompt(
+        date_str,
+        topics,
+        top_notes_summary=top_notes_summary,
+        exclude_titles=recent_titles,
+    )
     raw_generated = call_gemini(prompt, api_key, models=model_chain)
-    normalized = normalize_generated(raw_generated, date_str)
+    normalized = normalize_generated(raw_generated, date_str, recent_titles=recent_titles)
 
     merged_trends = merge_by_id(
         existing.get("trends") or [], normalized["trends"], prepend=True
@@ -689,7 +960,7 @@ def main() -> int:
     )
     print(
         f"[ok] Updated {DATA_PATH.name}: "
-        f"+{len(normalized['trends'])} trends, "
+        f"+{len(normalized['trends'])} fresh trends, "
         f"+{len(normalized['breakdowns'])} breakdowns, "
         f"+{len(normalized['drafts'])} drafts (total {len(output['drafts'])} drafts)."
     )
