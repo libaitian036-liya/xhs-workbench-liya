@@ -1560,7 +1560,11 @@
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return deepClone(DEFAULT_STATE);
+      if (!raw) {
+        const fresh = deepClone(DEFAULT_STATE);
+        pruneExpiredHotspots(fresh);
+        return fresh;
+      }
       const parsed = JSON.parse(raw);
       const base = deepClone(DEFAULT_STATE);
       const parsedAcc = (parsed && parsed.accounts) || {};
@@ -1607,6 +1611,8 @@
         }
       }
 
+      const prunedOnBoot = pruneExpiredHotspots(merged);
+      if (prunedOnBoot > 0) didMigrate = true;
       if (didMigrate) {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
@@ -1624,6 +1630,7 @@
 
   function saveState() {
     try {
+      pruneExpiredHotspots(state);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       return true;
     } catch (e) {
@@ -1769,6 +1776,7 @@
         state.trends = newTrends.concat(state.trends);
         addedTrends = newTrends.length;
       }
+      pruneExpiredHotspots(state);
 
       const existBdIds = new Set(state.breakdowns.map(b => b.id));
       const newBds = (payload.breakdowns || []).filter(b => b && b.id && !existBdIds.has(b.id));
@@ -1854,6 +1862,31 @@
       hour: "2-digit", minute: "2-digit", hour12: false
     }).format(now).replace("T", " ");
     return fmt + " CST";
+  }
+
+  const HOTSPOT_MAX_AGE_DAYS = 3;
+
+  function parseYmdUtcDay(dateStr) {
+    const m = String(dateStr || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return null;
+    return Math.floor(Date.UTC(y, mo - 1, d) / 86400000);
+  }
+
+  function pruneExpiredHotspots(targetState, todayStrOverride) {
+    if (!targetState || !Array.isArray(targetState.trends)) return 0;
+    const todayStr = todayStrOverride || nowCstDate();
+    const todayDay = parseYmdUtcDay(todayStr);
+    if (todayDay === null) return 0;
+    const before = targetState.trends.length;
+    targetState.trends = targetState.trends.filter(function (item) {
+      if (!item) return false;
+      const itemDay = parseYmdUtcDay(item.date);
+      if (itemDay === null) return true; // Keep safe if date is missing/invalid
+      return (todayDay - itemDay) < HOTSPOT_MAX_AGE_DAYS;
+    });
+    return before - targetState.trends.length;
   }
 
   function nowCstDate() {
@@ -3010,6 +3043,7 @@
     try {
       const obj = JSON.parse(document.getElementById("importJsonText").value);
       const res = mergeRemoteData(obj);
+      pruneExpiredHotspots(state);
       saveState();
       document.getElementById("importModal").classList.remove("open");
       render();
