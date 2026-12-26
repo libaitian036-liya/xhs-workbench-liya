@@ -297,6 +297,32 @@ def filter_duplicate_topics(
     return kept
 
 
+def prune_expired_trends(
+    trends: list[dict[str, Any]],
+    ref_date_str: str,
+    max_age_days: int = DEDUP_LOOKBACK_DAYS,
+) -> list[dict[str, Any]]:
+    """Drop hotspots whose CST calendar date is >= max_age_days old."""
+    ref_date = _parse_iso_date(ref_date_str) or now_cst().date()
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    for item in trends:
+        if not isinstance(item, dict):
+            continue
+        item_date = _parse_iso_date(item.get("date", ""))
+        if item_date is None:
+            kept.append(item)
+            continue
+        if (ref_date - item_date).days >= max_age_days:
+            removed += 1
+            print(f"[prune-trend] Removed expired ({item_date.isoformat()}): {item.get('title', '')}")
+            continue
+        kept.append(item)
+    if removed:
+        print(f"[info] Pruned {removed} expired hotspot(s) (>= {max_age_days} days old).")
+    return kept
+
+
 def filter_duplicate_trends(
     trends: list[dict[str, Any]],
     recent_titles: list[str],
@@ -934,8 +960,10 @@ def main() -> int:
     raw_generated = call_gemini(prompt, api_key, models=model_chain)
     normalized = normalize_generated(raw_generated, date_str, recent_titles=recent_titles)
 
-    merged_trends = merge_by_id(
-        existing.get("trends") or [], normalized["trends"], prepend=True
+    merged_trends = prune_expired_trends(
+        merge_by_id(existing.get("trends") or [], normalized["trends"], prepend=True),
+        date_str,
+        max_age_days=DEDUP_LOOKBACK_DAYS,
     )
     merged_breakdowns = merge_by_id(
         existing.get("breakdowns") or [], normalized["breakdowns"], prepend=True
